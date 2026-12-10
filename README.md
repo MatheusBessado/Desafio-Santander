@@ -2,7 +2,7 @@
 
 > **Demo online:** [https://desafio-santander-fwfd3teanwq7mltdykgmq4.streamlit.app/](https://desafio-santander-fwfd3teanwq7mltdykgmq4.streamlit.app/)
 >
-> A demo usa a cota gratuita da API Gemini, então tem limites: cada visita aceita algumas perguntas e há um teto de perguntas por minuto somando todos os visitantes. Se aparecer um aviso de limite, espere um minuto.
+> A demo usa a cota gratuita da API Gemini, então tem limites: cada visita aceita algumas perguntas e há um teto de perguntas por minuto e por dia somando todos os visitantes. Se aparecer um aviso de limite, espere um minuto ou volte no dia seguinte.
 
 Projeto introdutório de **Retrieval-Augmented Generation (RAG)** em Python. O chatbot responde perguntas sobre uma loja fictícia usando uma base de conhecimento em texto. O LlamaIndex organiza a leitura e a recuperação dos documentos, o ChromaDB persiste os trechos pesquisáveis e a API Gemini gera a resposta.
 
@@ -129,11 +129,17 @@ Todos os limites podem ser trocados por variável de ambiente ou em *secrets* (v
 
 | Proteção | Padrão | Variável |
 | --- | --- | --- |
-| Perguntas por visita (aba do navegador) | 15 | `MAX_PERGUNTAS_SESSAO` |
-| Perguntas por minuto, somando todos os visitantes | 5 | `MAX_PERGUNTAS_MINUTO` |
-| Intervalo mínimo entre perguntas da mesma aba | 3 s | `INTERVALO_MINIMO_S` |
-| Tamanho máximo da pergunta | 500 caracteres | `MAX_CARACTERES` |
-| Tokens de resposta / de raciocínio | 1024 / 512 | `MAX_OUTPUT_TOKENS` / `THINKING_BUDGET` |
+| Perguntas por visita (aba do navegador) | 5 | `MAX_PERGUNTAS_SESSAO` |
+| Perguntas por minuto, somando todos os visitantes | 3 | `MAX_PERGUNTAS_MINUTO` |
+| Perguntas por dia, somando todos os visitantes (zera à meia-noite do Pacífico, como a cota do Gemini) | 15 | `MAX_PERGUNTAS_DIA` |
+| Intervalo mínimo entre perguntas da mesma aba | 5 s | `INTERVALO_MINIMO_S` |
+| Tamanho máximo da pergunta | 300 caracteres | `MAX_CARACTERES` |
+| Trechos da base enviados ao modelo por pergunta | 2 | — |
+| Tokens de resposta / de raciocínio | 400 / 0 (desligado) | `MAX_OUTPUT_TOKENS` / `THINKING_BUDGET` |
+
+Os padrões foram escolhidos para caber no plano gratuito do `gemini-2.5-flash` (cerca de 5 pedidos por minuto e 20 por dia por projeto em 2026). Cada pergunta usa uma chamada de embedding e uma do modelo. Confira os limites do seu projeto no Google AI Studio e ajuste `MAX_PERGUNTAS_DIA` se forem diferentes.
+
+**Uso fora do tema:** o prompt restringe o modelo à base da Loja Nexa e manda ignorar pedidos para mudar as regras, revelar as instruções ou fazer outras tarefas. Tentativas comuns ("ignore as instruções", "você agora é", "system prompt" etc.) são recusadas antes de chamar a API, sem gastar cota.
 
 Erros da API não derrubam a página: limite de cota (429), instabilidade do Gemini (5xx) e chave inválida viram mensagens amigáveis no chat, e o detalhe técnico vai só para o log do servidor.
 

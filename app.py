@@ -9,11 +9,14 @@ Se a base ainda não foi indexada (por exemplo, no primeiro deploy), o app index
 a pasta data/ sozinho ao iniciar.
 """
 
+import json
 import logging
 import os
+import re
 import threading
 import time
 from collections import deque
+from datetime import datetime
 
 import streamlit as st
 
@@ -50,10 +53,24 @@ EXEMPLOS = [
 
 # --- Limites para o app público ----------------------------------------------
 # Todos podem ser trocados por variável de ambiente ou em st.secrets.
-MAX_CARACTERES = rag._int_env("MAX_CARACTERES", 500)             # tamanho máximo da pergunta
-MAX_PERGUNTAS_SESSAO = rag._int_env("MAX_PERGUNTAS_SESSAO", 15)  # por aba do navegador
-MAX_PERGUNTAS_MINUTO = rag._int_env("MAX_PERGUNTAS_MINUTO", 5)   # somando todos os visitantes
-INTERVALO_MINIMO_S = rag._int_env("INTERVALO_MINIMO_S", 3)       # entre perguntas da mesma aba
+# Os padrões cabem no plano gratuito do gemini-2.5-flash (cerca de 5 pedidos por minuto
+# e 20 por dia por projeto, segundo o AI Studio em 2026) e deixam folga para testes seus.
+MAX_CARACTERES = rag._int_env("MAX_CARACTERES", 300)             # tamanho máximo da pergunta
+MAX_PERGUNTAS_SESSAO = rag._int_env("MAX_PERGUNTAS_SESSAO", 5)   # por aba do navegador
+MAX_PERGUNTAS_MINUTO = rag._int_env("MAX_PERGUNTAS_MINUTO", 3)   # somando todos os visitantes
+MAX_PERGUNTAS_DIA = rag._int_env("MAX_PERGUNTAS_DIA", 15)        # somando todos os visitantes
+INTERVALO_MINIMO_S = rag._int_env("INTERVALO_MINIMO_S", 5)       # entre perguntas da mesma aba
+ARQUIVO_USO = rag.ROOT / "storage" / "uso_diario.json"
+
+# Tentativas comuns de mudar as regras do modelo. São recusadas sem chamar a API.
+PADROES_INJECAO = re.compile(
+    r"ignor\w*\s+(as\s+|todas\s+as\s+|tudo|the\s+|all\s+|previous|prior|any)"
+    r"|instru[cç][oõ]es\s+(anteriores|acima|do\s+sistema|iniciais)"
+    r"|(system|developer)\s*prompt|prompt\s+(do\s+)?sistema|seu\s+prompt"
+    r"|voc[eê]\s+agora\s+[eé]|you\s+are\s+now|a\s+partir\s+de\s+agora\s+voc[eê]"
+    r"|finja\s+(que|ser)|aja\s+como|act\s+as|pretend|jailbreak|\bDAN\b|modo\s+desenvolvedor",
+    re.IGNORECASE,
+)
 
 
 class LimiteGlobal:
@@ -83,6 +100,61 @@ class LimiteGlobal:
 @st.cache_resource
 def limite_global() -> LimiteGlobal:
     return LimiteGlobal(MAX_PERGUNTAS_MINUTO)
+
+
+def _hoje() -> str:
+    """Data no fuso do Pacífico, que é quando a cota diária do Gemini zera."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+    except Exception:
+        return datetime.utcnow().date().isoformat()
+
+
+class LimiteDiario:
+    """Teto de perguntas por dia para o app inteiro.
+
+    Fica salvo num arquivo para sobreviver a recarregamentos da página. Se o
+    servidor reiniciar, o arquivo pode sumir; o teto diário da própria API
+    continua valendo como última barreira.
+    """
+
+    def __init__(self, por_dia: int, arquivo):
+        self.por_dia = por_dia
+        self.arquivo = arquivo
+        self.trava = threading.Lock()
+
+    def _ler(self) -> dict:
+        try:
+            dados = json.loads(self.arquivo.read_text(encoding="utf-8"))
+            if dados.get("dia") == _hoje():
+                return dados
+        except Exception:
+            pass
+        return {"dia": _hoje(), "usadas": 0}
+
+    def restantes(self) -> int:
+        with self.trava:
+            return max(self.por_dia - self._ler()["usadas"], 0)
+
+    def tentar(self) -> bool:
+        with self.trava:
+            dados = self._ler()
+            if dados["usadas"] >= self.por_dia:
+                return False
+            dados["usadas"] += 1
+            try:
+                self.arquivo.parent.mkdir(parents=True, exist_ok=True)
+                self.arquivo.write_text(json.dumps(dados), encoding="utf-8")
+            except OSError as erro:
+                log.warning("Não consegui salvar o uso diário: %r", erro)
+            return True
+
+
+@st.cache_resource
+def limite_diario() -> LimiteDiario:
+    return LimiteDiario(MAX_PERGUNTAS_DIA, ARQUIVO_USO)
 
 
 @st.cache_resource(show_spinner="Preparando a base de conhecimento...")
@@ -133,13 +205,24 @@ def bloqueio(pergunta: str) -> str | None:
         )
     if time.monotonic() - st.session_state.ultima_pergunta < INTERVALO_MINIMO_S:
         return "Calma, uma pergunta por vez. Tente de novo em alguns segundos."
+    if limite_diario().restantes() <= 0:
+        return (
+            "A demonstração atingiu o limite de perguntas de hoje, para não estourar a cota "
+            "gratuita da API. Volte amanhã!"
+        )
     espera = limite_global().tentar()
     if espera:
         return (
             "Muita gente testando ao mesmo tempo agora. "
             f"Tente de novo em uns {int(espera) + 1} segundos."
         )
+    if not limite_diario().tentar():
+        return "A demonstração atingiu o limite de perguntas de hoje. Volte amanhã!"
     return None
+
+
+def pedido_suspeito(pergunta: str) -> bool:
+    return bool(PADROES_INJECAO.search(pergunta))
 
 
 def mostrar_fontes(fontes: list[str]) -> None:
@@ -151,6 +234,13 @@ def responder(motor, pergunta: str) -> None:
     pergunta = pergunta.strip()
     if not pergunta:
         return
+    if len(pergunta) <= MAX_CARACTERES and pedido_suspeito(pergunta):
+        # Responde a regra sem gastar a cota da API.
+        st.session_state.mensagens.append({"papel": "user", "texto": pergunta, "fontes": []})
+        st.session_state.mensagens.append(
+            {"papel": "assistant", "texto": rag.RESPOSTA_FORA_DO_TEMA, "fontes": []}
+        )
+        st.rerun()
     motivo = bloqueio(pergunta)
     if motivo:
         st.toast(motivo)  # não entra no histórico nem conta como pergunta
@@ -169,6 +259,8 @@ def responder(motor, pergunta: str) -> None:
             except Exception as erro:  # nunca deixa a página quebrar
                 log.warning("Falha ao responder: %r", erro)
                 resposta = rag.Resposta(texto=mensagem_de_erro(erro))
+        if resposta.texto.strip() == rag.RESPOSTA_FORA_DO_TEMA:
+            resposta.fontes = []
         st.markdown(resposta.texto or "_Não houve resposta._")
         mostrar_fontes(resposta.fontes)
 
@@ -200,6 +292,7 @@ def main() -> None:
         st.divider()
         restantes = max(MAX_PERGUNTAS_SESSAO - st.session_state.perguntas_feitas, 0)
         st.caption(f"Perguntas restantes nesta visita: {restantes}")
+        st.caption(f"Perguntas restantes hoje na demo: {limite_diario().restantes()}")
         st.caption(f"Modelos: {rag.LLM_MODEL} e {rag.EMBEDDING_MODEL}")
         st.caption("Cada pergunta é respondida de forma independente (sem memória da conversa).")
 

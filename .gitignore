@@ -4,4 +4,6 @@
 .vscode/
 __pycache__/
 *.py[cod]
+.pytest_cache/
 storage/
+.streamlit/secrets.toml

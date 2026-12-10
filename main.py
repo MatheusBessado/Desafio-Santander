@@ -1,11 +1,20 @@
-"""Exemplo pequeno de RAG com LlamaIndex e ChromaDB persistente."""
+"""Exemplo pequeno de RAG com LlamaIndex e ChromaDB persistente.
+
+Uso no terminal:
+    python main.py indexar
+    python main.py perguntar "O mouse M200 tem Bluetooth?"
+
+Interface no navegador: streamlit run app.py (usa as mesmas funções deste arquivo).
+"""
 
 import argparse
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import chromadb
 from dotenv import load_dotenv
+from google.genai import errors, types
 from llama_index.core import SimpleDirectoryReader, StorageContext, VectorStoreIndex
 from llama_index.embeddings.google_genai import GoogleGenAIEmbedding
 from llama_index.llms.google_genai import GoogleGenAI
@@ -17,15 +26,42 @@ DATA_DIR = ROOT / "data"
 DB_DIR = ROOT / "storage" / "chroma"
 COLLECTION = "base_conhecimento"
 EMBEDDING_MODEL = "gemini-embedding-001"
-LLM_MODEL = "gemini-2.5-flash"
+LLM_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+TOP_K = 3
 
 
-def configurar_api() -> str:
-    load_dotenv(ROOT / ".env")
+def _int_env(nome: str, padrao: int) -> int:
+    try:
+        return int(os.getenv(nome, padrao))
+    except ValueError:
+        return padrao
+
+
+# Limites de custo por resposta, para proteger a cota da API quando o app fica público.
+MAX_OUTPUT_TOKENS = _int_env("MAX_OUTPUT_TOKENS", 1024)
+# No gemini-2.5-flash o "raciocínio" também consome tokens de saída.
+THINKING_BUDGET = _int_env("THINKING_BUDGET", 512)
+
+
+@dataclass
+class Resposta:
+    texto: str
+    fontes: list[str] = field(default_factory=list)
+
+
+def configurar_api(obrigatoria: bool = True) -> str | None:
+    """Lê GEMINI_API_KEY da variável de ambiente ou do .env.
+
+    Em deploy (Streamlit Cloud, VPS) a chave vem de variável de ambiente ou de
+    st.secrets; o .env é só para rodar localmente.
+    """
+    load_dotenv(ROOT / ".env")  # não sobrescreve variáveis já definidas
     chave = os.getenv("GEMINI_API_KEY")
-    if not chave or chave == "sua_chave_aqui":
+    if chave and chave != "sua_chave_aqui":
+        return chave
+    if obrigatoria:
         raise SystemExit("Configure GEMINI_API_KEY no arquivo .env antes de continuar.")
-    return chave
+    return None
 
 
 def cliente_chroma():
@@ -33,14 +69,41 @@ def cliente_chroma():
     return chromadb.PersistentClient(path=str(DB_DIR))
 
 
-def indexar() -> None:
-    arquivos = sorted(
+def modelo_embedding(chave: str) -> GoogleGenAIEmbedding:
+    return GoogleGenAIEmbedding(model_name=EMBEDDING_MODEL, api_key=chave)
+
+
+def modelo_llm(chave: str) -> GoogleGenAI:
+    return GoogleGenAI(
+        model=LLM_MODEL,
+        api_key=chave,
+        max_retries=2,
+        # Informar os dois evita uma chamada extra à API só para ler os dados do modelo.
+        max_tokens=MAX_OUTPUT_TOKENS,
+        context_window=1_000_000,
+        generation_config=types.GenerateContentConfig(
+            temperature=0.2,
+            max_output_tokens=MAX_OUTPUT_TOKENS + THINKING_BUDGET,
+            thinking_config=types.ThinkingConfig(thinking_budget=THINKING_BUDGET),
+        ),
+    )
+
+
+def arquivos_da_base() -> list[Path]:
+    if not DATA_DIR.exists():
+        return []
+    return sorted(
         path for path in DATA_DIR.rglob("*") if path.is_file() and path.suffix.lower() in {".txt", ".md"}
-    ) if DATA_DIR.exists() else []
+    )
+
+
+def indexar(chave: str | None = None) -> int:
+    """Lê data/, gera os embeddings e grava no ChromaDB. Devolve o número de trechos."""
+    arquivos = arquivos_da_base()
     if not arquivos:
         raise SystemExit("Coloque ao menos um arquivo .txt ou .md na pasta data/.")
 
-    chave = configurar_api()
+    chave = chave or configurar_api()
     documentos = SimpleDirectoryReader(input_files=[str(path) for path in arquivos]).load_data()
     if not documentos:
         raise SystemExit("Nenhum conteúdo foi encontrado nos arquivos da pasta data/.")
@@ -56,36 +119,50 @@ def indexar() -> None:
     VectorStoreIndex.from_documents(
         documentos,
         storage_context=armazenamento,
-        embed_model=GoogleGenAIEmbedding(model_name=EMBEDDING_MODEL, api_key=chave),
+        embed_model=modelo_embedding(chave),
     )
     print(f"{len(arquivos)} arquivo(s) indexado(s). {colecao.count()} trecho(s) salvos em {DB_DIR}.")
+    return colecao.count()
 
 
-def perguntar(pergunta: str) -> None:
-    chave = configurar_api()
+def base_indexada() -> bool:
     db = cliente_chroma()
     if not any(colecao.name == COLLECTION for colecao in db.list_collections()):
-        raise SystemExit("Base vazia. Execute 'python main.py indexar' primeiro.")
-    colecao = db.get_collection(COLLECTION)
-    if colecao.count() == 0:
-        raise SystemExit("Base vazia. Execute 'python main.py indexar' primeiro.")
+        return False
+    return db.get_collection(COLLECTION).count() > 0
 
+
+def criar_motor(chave: str):
+    """Monta o motor de consulta RAG a partir dos vetores já salvos no ChromaDB."""
+    colecao = cliente_chroma().get_collection(COLLECTION)
     indice = VectorStoreIndex.from_vector_store(
         ChromaVectorStore(chroma_collection=colecao),
-        embed_model=GoogleGenAIEmbedding(model_name=EMBEDDING_MODEL, api_key=chave),
+        embed_model=modelo_embedding(chave),
     )
-    consulta = indice.as_query_engine(
-        llm=GoogleGenAI(model=LLM_MODEL, api_key=chave), similarity_top_k=3
-    )
-    resposta = consulta.query(pergunta)
-    print(f"\nResposta:\n{resposta}\n")
+    return indice.as_query_engine(llm=modelo_llm(chave), similarity_top_k=TOP_K)
+
+
+def consultar(motor, pergunta: str) -> Resposta:
+    resposta = motor.query(pergunta)
     fontes = sorted({
         Path(no.node.metadata["file_path"]).name
         for no in resposta.source_nodes
         if no.node.metadata.get("file_path")
     })
-    if fontes:
-        print("Fontes: " + ", ".join(fontes))
+    return Resposta(texto=str(resposta).strip(), fontes=fontes)
+
+
+def perguntar(pergunta: str) -> None:
+    chave = configurar_api()
+    if not base_indexada():
+        raise SystemExit("Base vazia. Execute 'python main.py indexar' primeiro.")
+    try:
+        resposta = consultar(criar_motor(chave), pergunta)
+    except errors.APIError as erro:
+        raise SystemExit(f"Erro na API do Gemini ({erro.code}). Tente de novo em instantes.")
+    print(f"\nResposta:\n{resposta.texto}\n")
+    if resposta.fontes:
+        print("Fontes: " + ", ".join(resposta.fontes))
 
 
 def main() -> None:
@@ -97,7 +174,10 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.comando == "indexar":
-        indexar()
+        try:
+            indexar()
+        except errors.APIError as erro:
+            raise SystemExit(f"Erro na API do Gemini ({erro.code}) ao gerar os embeddings.")
     else:
         perguntar(args.pergunta)
 

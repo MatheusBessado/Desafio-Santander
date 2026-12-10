@@ -1,5 +1,9 @@
 # Chatbot RAG da Loja Nexa
 
+> **Demo online:** [https://SEU-APP.streamlit.app](https://SEU-APP.streamlit.app) <!-- troque pelo link do deploy -->
+>
+> A demo usa a cota gratuita da API Gemini, então tem limites: cada visita aceita algumas perguntas e há um teto de perguntas por minuto somando todos os visitantes. Se aparecer um aviso de limite, espere um minuto.
+
 Projeto introdutório de **Retrieval-Augmented Generation (RAG)** em Python. O chatbot responde perguntas sobre uma loja fictícia usando uma base de conhecimento em texto. O LlamaIndex organiza a leitura e a recuperação dos documentos, o ChromaDB persiste os trechos pesquisáveis e a API Gemini gera a resposta.
 
 O projeto foi inspirado na [Aceleração Santander — RAG com ChromaDB, LlamaIndex e Python](https://www.dio.me/acceleration/santander-rag-com-chromadb-llamaindex-e-python), da DIO. Esta implementação é independente e foi mantida pequena para fins de estudo.
@@ -8,7 +12,7 @@ O projeto foi inspirado na [Aceleração Santander — RAG com ChromaDB, LlamaIn
 
 - Indexa arquivos `.txt` e `.md` colocados em `data/`.
 - Salva os trechos e embeddings no ChromaDB local, para reutilizá-los em consultas futuras.
-- Recebe perguntas pelo terminal e mostra a resposta junto ao nome do arquivo recuperado.
+- Recebe perguntas pelo terminal ou por uma interface de chat no navegador (Streamlit) e mostra a resposta junto ao nome do arquivo recuperado.
 - Inclui uma base fictícia da Loja Nexa com catálogo, atendimento, pagamentos, entregas, trocas, garantia e pedidos demonstrativos.
 
 ```text
@@ -24,6 +28,7 @@ Pergunta → busca no ChromaDB → trechos relevantes → Gemini → resposta + 
 | LlamaIndex | Lê os documentos, cria o índice e monta a consulta RAG. |
 | ChromaDB | Armazena localmente os trechos e embeddings. |
 | Gemini | Cria embeddings com `gemini-embedding-001` e respostas com `gemini-2.5-flash`. |
+| Streamlit | Interface de chat no navegador (`app.py`), usada na demo online. |
 
 ## Pré-requisitos
 
@@ -78,7 +83,61 @@ python main.py perguntar "O mouse M200 tem Bluetooth?"
 
 Você também pode perguntar sobre frete, descontos, horários de atendimento e os pedidos demonstrativos. O programa exibe os nomes dos arquivos usados como fonte. No macOS ou Linux, substitua `python` por `python3` caso seja esse o comando disponível.
 
+### Interface no navegador
+
+```powershell
+streamlit run app.py
+```
+
+O navegador abre em `http://localhost:8501`. Se a base ainda não tiver sido indexada, o app indexa a pasta `data/` sozinho na primeira vez. Cada pergunta é respondida de forma independente, com as fontes logo abaixo da resposta.
+
+Se você indexou a base com uma versão antiga do ChromaDB e aparecer erro ao abrir a coleção, apague a pasta `storage/` e rode `python main.py indexar` de novo.
+
 Para mudar a base, adicione, edite ou remova arquivos `.txt` e `.md` em `data/` e execute `indexar` novamente. Esse comando **recria a coleção** do ChromaDB com o conteúdo atual da pasta. O comando `perguntar` usa os vetores já salvos e não reindexa os documentos a cada pergunta.
+
+## Deploy público
+
+O app não precisa de banco externo: o ChromaDB roda dentro do próprio app. Como `storage/` não vai para o Git, o servidor gera os embeddings da pasta `data/` uma vez, no primeiro acesso (leva alguns segundos), e reaproveita o índice enquanto estiver de pé.
+
+### Opção 1: Streamlit Community Cloud (grátis, recomendado)
+
+1. Deixe o repositório público no GitHub (ou dê acesso ao Streamlit ao repositório privado).
+2. Em [share.streamlit.io](https://share.streamlit.io), clique em **Create app** e escolha este repositório, a branch `main` e o arquivo `app.py`.
+3. Em **Advanced settings**, escolha Python 3.12 e cole em **Secrets**:
+
+   ```toml
+   GEMINI_API_KEY = "sua_chave_aqui"
+   ```
+
+4. Clique em **Deploy** e troque o link no topo deste README pelo endereço gerado.
+
+Apps sem acesso por alguns dias entram em modo de espera; o primeiro visitante clica em um botão para acordá-lo.
+
+### Opção 2: VPS com Docker
+
+```bash
+docker build -t loja-nexa .
+docker run -d --name loja-nexa --restart unless-stopped \
+  -p 8501:8501 -e GEMINI_API_KEY=sua_chave_aqui loja-nexa
+```
+
+O app fica em `http://IP_DA_VPS:8501`. Para usar um domínio com HTTPS, coloque um proxy reverso na frente (por exemplo Caddy: `seu-dominio.com { reverse_proxy localhost:8501 }`).
+
+### Proteções para uso público
+
+Todos os limites podem ser trocados por variável de ambiente ou em *secrets* (veja `.streamlit/secrets.toml.example`).
+
+| Proteção | Padrão | Variável |
+| --- | --- | --- |
+| Perguntas por visita (aba do navegador) | 15 | `MAX_PERGUNTAS_SESSAO` |
+| Perguntas por minuto, somando todos os visitantes | 5 | `MAX_PERGUNTAS_MINUTO` |
+| Intervalo mínimo entre perguntas da mesma aba | 3 s | `INTERVALO_MINIMO_S` |
+| Tamanho máximo da pergunta | 500 caracteres | `MAX_CARACTERES` |
+| Tokens de resposta / de raciocínio | 1024 / 512 | `MAX_OUTPUT_TOKENS` / `THINKING_BUDGET` |
+
+Erros da API não derrubam a página: limite de cota (429), instabilidade do Gemini (5xx) e chave inválida viram mensagens amigáveis no chat, e o detalhe técnico vai só para o log do servidor.
+
+Recomendação: gere a chave num projeto do Google AI Studio **sem faturamento ativado**. Assim, se alguém abusar do app, a API só passa a recusar pedidos; não há cobrança.
 
 ## Estrutura do projeto
 
@@ -86,7 +145,12 @@ Para mudar a base, adicione, edite ou remova arquivos `.txt` e `.md` em `data/` 
 .
 ├── data/
 │   └── base_conhecimento_loja_nexa.txt  # dados fictícios para consulta
-├── main.py                                # CLI: indexar e perguntar
+├── .streamlit/
+│   ├── config.toml                        # configuração do Streamlit para produção
+│   └── secrets.toml.example               # exemplo de secrets para o deploy
+├── app.py                                 # interface de chat (streamlit run app.py)
+├── main.py                                # CLI e funções de RAG: indexar e perguntar
+├── Dockerfile                             # imagem para rodar numa VPS
 ├── requirements.txt                       # bibliotecas Python
 ├── .env.example                           # exemplo de configuração
 ├── .gitignore                              # arquivos locais fora do Git

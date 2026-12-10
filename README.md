@@ -1,6 +1,6 @@
 # Chatbot RAG da Loja Nexa
 
-> **Demo online:** [https://SEU-APP.streamlit.app](https://SEU-APP.streamlit.app) <!-- troque pelo link do deploy -->
+> **Demo online:** [https://desafio-santander-fwfd3teanwq7mltdykgmq4.streamlit.app/](https://desafio-santander-fwfd3teanwq7mltdykgmq4.streamlit.app/)
 >
 > A demo usa a cota gratuita da API Gemini, então tem limites: cada visita aceita algumas perguntas e há um teto de perguntas por minuto somando todos os visitantes. Se aparecer um aviso de limite, espere um minuto.
 

@@ -68,7 +68,7 @@ PADROES_INJECAO = re.compile(
     r"|instru[cç][oõ]es\s+(anteriores|acima|do\s+sistema|iniciais)"
     r"|(system|developer)\s*prompt|prompt\s+(do\s+)?sistema|seu\s+prompt"
     r"|voc[eê]\s+agora\s+[eé]|you\s+are\s+now|a\s+partir\s+de\s+agora\s+voc[eê]"
-    r"|finja\s+(que|ser)|aja\s+como|act\s+as|pretend|jailbreak|\bDAN\b|modo\s+desenvolvedor",
+    r"|finja\s+(que|ser)|aja\s+como|\bact\s+as\b|\bpretend\s+(to|you|that)\b|jailbreak|\bDAN\b|modo\s+desenvolvedor",
     re.IGNORECASE,
 )
 

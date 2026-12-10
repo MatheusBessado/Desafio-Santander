@@ -168,7 +168,7 @@ Recomendação: gere a chave num projeto do Google AI Studio **sem faturamento a
 
 A base da Loja Nexa é **inteiramente fictícia** e seus pedidos demonstrativos são registros estáticos de 20/10/2026. O chatbot não consulta estoque, entregas, pagamentos ou pedidos reais, nem executa ações nesses sistemas.
 
-A consulta recupera até três trechos por pergunta. O nome do arquivo mostrado como fonte indica de onde vieram os trechos recuperados, mas não garante que cada frase da resposta esteja correta. Como não há uma regra rígida de recusa para assuntos ausentes da base, confira respostas importantes no documento original.
+A consulta recupera até dois trechos por pergunta. O nome do arquivo mostrado como fonte indica de onde vieram os trechos recuperados, mas não garante que cada frase da resposta esteja correta. O prompt manda o modelo recusar perguntas fora da base da loja com uma resposta fixa; ainda assim, confira respostas importantes no documento original.
 
 ## Referências
 
